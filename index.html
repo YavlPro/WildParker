@@ -663,6 +663,359 @@ function makeNoise(){
 }
 const noiseTex=makeNoise();
 
+/* ================= DRAGÓN NOCTHAR · EL DRAGÓN HECHICERO =================
+   El jefe final (id 6) usa la malla SDF de "Nocthar, el Dragón Hechicero"
+   con sus propios shaders (respiración, mandíbula, cuello, alas y cola
+   animadas en el vertex shader) integrados en el motor del juego. */
+const DRAGON_ANIM=`
+vec3 rx(vec3 v,float a){float c=cos(a),s=sin(a);return vec3(v.x,v.y*c-v.z*s,v.y*s+v.z*c);}
+vec3 ry(vec3 v,float a){float c=cos(a),s=sin(a);return vec3(v.x*c+v.z*s,v.y,-v.x*s+v.z*c);}
+vec3 rz(vec3 v,float a){float c=cos(a),s=sin(a);return vec3(v.x*c-v.y*s,v.x*s+v.y*c,v.z);}
+void dragonAnim(in vec3 ip,in vec3 inn,in vec4 iw,out vec3 p,out vec3 n){
+  p=ip;n=inn;
+  vec3 d=p-vec3(0.,1.8,.1);
+  float chest=exp(-dot(d,d)*1.6)*(1.-abs(iw.z));
+  p+=n*chest*(.025+.035*sin(uT*1.8));
+  vec3 h=vec3(0.,3.5,.9); float a=uJaw*iw.w;
+  p=h+rx(p-h,a); n=rx(n,a);
+  vec3 nk=vec3(0.,2.5,.2);
+  p=nk+ry(rx(p-nk,uPitch*iw.x),uYaw*iw.x); n=ry(rx(n,uPitch*iw.x),uYaw*iw.x);
+  if(abs(iw.z)>.5){
+    float s=iw.z; vec3 r=vec3(s*.3,2.45,-.45);
+    float k=clamp(length(p-r)/3.,0.,1.);
+    float f=s*(sin(uT*1.7-k*1.3)*.24+uRoar*.16)*smoothstep(0.,.45,k);
+    float g=s*(cos(uT*1.7-k)*.14-uRoar*.1)*k;
+    p=r+ry(rz(p-r,f),g); n=ry(rz(n,f),g);
+  }
+  float t=iw.y;
+  p.x+=sin(uT*1.9-t*3.5)*t*t*.5; p.y+=(sin(uT*1.3-t*4.)+1.)*t*t*.16;
+  p.y+=sin(uT*1.8)*.035*smoothstep(.4,2.4,p.y);
+}`;
+const DRAGON_VS=`#version 300 es
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec4 aC;layout(location=3) in vec4 aW;
+uniform mat4 uM,uVP;uniform float uT,uPitch,uYaw,uJaw,uRoar;
+out vec3 vP,vN,vO;out vec4 vC;
+${DRAGON_ANIM}
+void main(){vec3 p,n;dragonAnim(aP,aN,aW,p,n);vec4 w=uM*vec4(p,1.);vP=w.xyz;vN=mat3(uM)*n;vO=aP;vC=aC;gl_Position=uVP*w;}`;
+const DRAGON_FS=`#version 300 es
+precision highp float;
+in vec3 vP,vN,vO;in vec4 vC;
+uniform vec3 uEye,uFire,uMouth,uCrystal,uFogCol;
+uniform float uT,uGlow,uFlash,uFogDen,uExpo;
+out vec4 o;
+void main(){
+  vec3 n=normalize(vN),v=normalize(uEye-vP);
+  if(dot(n,v)<0.) n=-n;
+  vec3 q=vO*24.; float sc=sin(q.x+sin(q.y))*sin(q.y*1.3+sin(q.z))*sin(q.z+sin(q.x));
+  vec3 base=vC.rgb*(1.+sc*.4);
+  vec3 L=normalize(vec3(-.5,.8,.7));
+  float dif=max(dot(n,L),0.), rim=pow(1.-max(dot(n,v),0.),2.6);
+  float spec=pow(max(dot(n,normalize(L+v)),0.),28.)*(.35+sc*.2);
+  vec3 col=base*(.55+dif*1.5)+vec3(.5,.4,.75)*spec;
+  col+=vec3(.55,.15,1.)*rim*.75;
+  col+=vec3(.05,.5,.35)*max(dot(n,normalize(vec3(.9,-.1,-.5))),0.)*.22;
+  vec3 c=uCrystal-vP;
+  col+=vec3(.6,.2,1.)*max(dot(n,normalize(c)),0.)/(1.+dot(c,c)*1.6)*.7;
+  vec3 m=uMouth-vP;
+  col+=uFire*uGlow*(.25+max(dot(n,normalize(m)),0.))/(1.+dot(m,m)*.7)*.8;
+  float em=clamp(vC.a,0.,1.);
+  col=mix(col,vC.rgb*(1.15+.2*sin(uT*3.+vO.y*3.))+rim*.3,em);
+  col+=vec3(1.,.9,.7)*uFlash;
+  col*=uExpo;
+  float fd=length(uEye-vP),f=1.-exp(-pow(fd*uFogDen,2.));
+  col=mix(col,uFogCol,f);
+  o=vec4(sqrt(clamp(col,0.,1.)),clamp(max(em*.9,uFire.r*uGlow*.35)*(1.-f),0.,1.));
+}`;
+const DRAGON_DEPTH_VS=`#version 300 es
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=3) in vec4 aW;
+uniform mat4 uM,uLightVP;uniform float uT,uPitch,uYaw,uJaw,uRoar;
+${DRAGON_ANIM}
+void main(){vec3 p,n;dragonAnim(aP,aN,aW,p,n);gl_Position=uLightVP*uM*vec4(p,1.);}`;
+let P_DRAGON=null,P_DRAGON_DEPTH=null,NOCT_OK=false;
+try{P_DRAGON=program(DRAGON_VS,DRAGON_FS);P_DRAGON_DEPTH=program(DRAGON_DEPTH_VS,DFS);NOCT_OK=true;}catch(e){console.warn('Shaders de Nocthar no disponibles:',e);}
+const NOCTHAR=(()=>{
+  const COARSE=!!(window.matchMedia&&matchMedia('(pointer:coarse)').matches);
+/* ───────── Matemáticas ───────── */
+const gAdd=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]];
+const gSub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const gMul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
+const gDot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const gCross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const gLen=a=>Math.hypot(a[0],a[1],a[2]);
+const gNorm=a=>gMul(a,1/(gLen(a)||1));
+const gLerp=(a,b,t)=>gAdd(a,gMul(gSub(b,a),t));
+const gClamp=(x,a,b)=>x<a?a:x>b?b:x;
+const gSmooth=(a,b,x)=>{const t=gClamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+const gRnd=(a,b)=>a+Math.random()*(b-a);
+
+function perspective(fov,asp,n,f){const t=1/Math.tan(fov/2),r=1/(n-f);return [t/asp,0,0,0, 0,t,0,0, 0,0,(n+f)*r,-1, 0,0,2*n*f*r,0];}
+function lookAt(e,c){const z=gNorm(gSub(e,c)),x=gNorm(gCross([0,1,0],z)),y=gCross(z,x);
+  return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -gDot(x,e),-gDot(y,e),-gDot(z,e),1];}
+function mmul(a,b){const o=new Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o;}
+
+/* ───────── Geometría ─────────
+   Cada vértice: posición(3) normal(3) color+brillo(4) pesos de animación(4: cabeza, cola, ala, mandíbula) */
+const GV=[], GI=[];
+function vert(p,n,c,w){GV.push(p[0],p[1],p[2],n[0],n[1],n[2],c[0],c[1],c[2],c[3]||0,w[0],w[1],w[2],w[3]);return GV.length/14-1;}
+const NOW=[0,0,0,0], HEAD=[1,0,0,0], JAW=[1,0,0,1];
+
+function catmull(pts,t){
+  const n=pts.length-1, i=Math.min(Math.floor(t*n),n-1), u=t*n-i;
+  const p0=pts[Math.max(i-1,0)],p1=pts[i],p2=pts[i+1],p3=pts[Math.min(i+2,n)];
+  return [0,1,2].map(k=>.5*(2*p1[k]+(p2[k]-p0[k])*u+(2*p0[k]-5*p1[k]+4*p2[k]-p3[k])*u*u+(3*p1[k]-p0[k]-3*p2[k]+p3[k])*u*u*u));
+}
+/* Tubo suave y continuo a lo largo de una curva */
+function tube(pts,rad,color,w,seg=24,sides=10,flat=1){
+  const rings=[]; let side=null;
+  for(let i=0;i<=seg;i++){
+    const t=i/seg, p=catmull(pts,t);
+    const tg=gNorm(gSub(catmull(pts,Math.min(1,t+.01)),catmull(pts,Math.max(0,t-.01))));
+    if(!side) side=gNorm(gCross(tg,Math.abs(tg[1])>.9?[1,0,0]:[0,1,0]));
+    side=gNorm(gSub(side,gMul(tg,gDot(side,tg))));
+    const up=gCross(side,tg), r=rad(t), ring=[];
+    for(let j=0;j<sides;j++){
+      const a=j/sides*Math.PI*2, c=Math.cos(a), s=Math.sin(a);
+      const n=gNorm(gAdd(gMul(side,c),gMul(up,s/flat)));
+      const q=gAdd(p,gAdd(gMul(side,c*r),gMul(up,s*r*flat)));
+      ring.push(vert(q,n,typeof color==='function'?color(t):color,typeof w==='function'?w(q):w));
+    }
+    rings.push(ring);
+  }
+  for(let i=0;i<seg;i++)for(let j=0;j<sides;j++){
+    const k=(j+1)%sides;
+    GI.push(rings[i][j],rings[i+1][j],rings[i][k], rings[i][k],rings[i+1][j],rings[i+1][k]);
+  }
+}
+/* Superficie paramétrica (alas, ojos) */
+function surface(f,nu,nv,color,w){
+  const base=GV.length/14;
+  for(let i=0;i<=nu;i++)for(let j=0;j<=nv;j++){
+    const u=i/nu,v=j/nv,p=f(u,v), vc=gClamp(v,.04,.96); // evita normales nulas en los polos
+    const du=gSub(f(Math.min(1,u+.01),vc),f(Math.max(0,u-.01),vc));
+    const dv=gSub(f(u,vc+.01),f(u,vc-.01));
+    vert(p,gNorm(gCross(du,dv)),typeof color==='function'?color(u,v):color,typeof w==='function'?w(p):w);
+  }
+  for(let i=0;i<nu;i++)for(let j=0;j<nv;j++){
+    const a=base+i*(nv+1)+j,b=a+nv+1; GI.push(a,b,a+1, a+1,b,b+1);
+  }
+}
+
+/* ───────── Cuerpo: campo de distancias fundido ───────── */
+const prims=[];
+function cone(a,b,r1,r2,k=.14){
+  const ba=gSub(b,a);
+  prims.push({a,ba,l2:gDot(ba,ba)||1,r1,r2,k,c:gLerp(a,b,.5),R:gLen(ba)/2+Math.max(r1,r2)});
+}
+const TAIL=[[0,1.05,-.45],[0,.55,-1.35],[.55,.3,-2.05],[1.45,.25,-1.95],[2.2,.32,-1.2],[2.5,.65,-.55]];
+const TAILR=[.5,.34,.25,.17,.1,.04];
+(function defineBody(){
+  cone([0,1.15,-.2],[0,2.05,.08],.68,.72,.25);          // torso
+  cone([0,1.3,.1],[0,1.85,.3],.52,.52,.2);              // vientre
+  cone([0,2.2,.1],[0,2.95,.3],.5,.32,.22);              // cuello
+  cone([0,2.95,.3],[0,3.6,.75],.32,.29,.15);
+  cone([0,3.7,.82],[0,3.62,1.15],.36,.28,.1);           // cráneo
+  cone([0,3.62,1.15],[0,3.54,1.75],.24,.15,.1);         // hocico
+  for(const s of [-1,1]){
+    cone([s*.1,3.83,1.34],[s*.34,3.94,.84],.065,.1,.07); // ceja furiosa
+    cone([s*.09,3.66,1.73],[s*.1,3.67,1.76],.07,.07,.05); // nariz
+    cone([s*.2,3.55,.85],[s*.34,3.52,.7],.14,.07,.1);    // mejilla
+    cone([s*.3,1.9,.3],[s*.05,2.05,.35],.38,.38,.18);    // pectorales
+    // patas
+    cone([s*.45,1.2,-.15],[s*.88,.82,.45],.44,.27,.16);
+    cone([s*.88,.82,.45],[s*.82,.27,.12],.25,.15,.1);
+    cone([s*.82,.27,.12],[s*.87,.15,.55],.17,.14,.1);
+    for(const t of [-1,0,1]) cone([s*.87,.15,.55],[s*.87+t*.2,.08,.92],.1,.05,.06);
+  }
+  // brazo del báculo y brazo del hechizo
+  for(const [sh,el,ha] of [[[.6,2.35,.1],[1.25,1.8,.25],[1.48,2.02,.88]],[[-.6,2.35,.1],[-1.25,1.85,.35],[-1.3,2.15,1.05]]]){
+    cone(sh,el,.31,.18,.16); cone(el,ha,.18,.12,.08);
+    const s=Math.sign(sh[0]);
+    if(s>0) for(const t of [-1,0,1]){cone(ha,[1.62,2.02+t*.13,1.03],.08,.06,.04);cone([1.62,2.02+t*.13,1.03],[1.38,2.02+t*.13,1.06],.06,.035,.03);}
+    else for(const t of [-1,0,1]){cone(ha,[-1.35+t*.19,2.34,1.2],.08,.055,.05);cone([-1.35+t*.19,2.34,1.2],[-1.35+t*.23,2.54,1.19],.055,.02,.03);}
+  }
+  for(let i=0;i<TAIL.length-1;i++) cone(TAIL[i],TAIL[i+1],TAILR[i],TAILR[i+1],.12);
+})();
+
+function sdf(x,y,z){
+  let d=10;
+  for(let i=0;i<prims.length;i++){
+    const q=prims[i], cx=x-q.c[0], cy=y-q.c[1], cz=z-q.c[2], lim=d+q.k+q.R;
+    if(cx*cx+cy*cy+cz*cz>lim*lim) continue;
+    const px=x-q.a[0],py=y-q.a[1],pz=z-q.a[2];
+    let t=(px*q.ba[0]+py*q.ba[1]+pz*q.ba[2])/q.l2; t=t<0?0:t>1?1:t;
+    const dx=px-q.ba[0]*t,dy=py-q.ba[1]*t,dz=pz-q.ba[2]*t;
+    const e=Math.sqrt(dx*dx+dy*dy+dz*dz)-(q.r1+(q.r2-q.r1)*t);
+    const h=Math.max(q.k-Math.abs(d-e),0)/q.k;
+    d=Math.min(d,e)-h*h*q.k*.25;
+  }
+  return d;
+}
+const grad=p=>{const e=.02,[x,y,z]=p;return gNorm([sdf(x+e,y,z)-sdf(x-e,y,z),sdf(x,y+e,z)-sdf(x,y-e,z),sdf(x,y,z+e)-sdf(x,y,z-e)]);};
+function onSurface(from,dir){const d=gNorm(dir);let p=from.slice();for(let i=0;i<150&&sdf(...p)<0;i++)p=gAdd(p,gMul(d,.012));return p;}
+
+function tailS(p){ // 0 en la base de la cola, 1 en la punta
+  let best=9,s=0;
+  for(let i=0;i<TAIL.length-1;i++){
+    const ba=gSub(TAIL[i+1],TAIL[i]), t=gClamp(gDot(gSub(p,TAIL[i]),ba)/gDot(ba,ba),0,1);
+    const d=gLen(gSub(p,gAdd(TAIL[i],gMul(ba,t))))-(TAILR[i]+(TAILR[i+1]-TAILR[i])*t);
+    if(d<best){best=d;s=(i+t)/(TAIL.length-1);}
+  }
+  return s*(1-gSmooth(.15,.45,best))*(1-gSmooth(-.6,-.3,p[2]));
+}
+const headW=p=>gSmooth(2.4,3.4,p[1])*(1-gSmooth(.6,.9,Math.abs(p[0])));
+const bodyW=p=>[headW(p),tailS(p),0,0];
+
+/* Surface Nets: convierte el campo en una única malla lisa */
+function meshBody(){
+  const h=COARSE?.072:.058, o=[-1.85,-.1,-2.45], nx=Math.ceil(4.6/h), ny=Math.ceil(4.45/h), nz=Math.ceil(4.6/h);
+  const F=new Float32Array(nx*ny*nz), id=(i,j,k)=>i+nx*(j+ny*k);
+  for(let k=0;k<nz;k++)for(let j=0;j<ny;j++)for(let i=0;i<nx;i++)F[id(i,j,k)]=sdf(o[0]+i*h,o[1]+j*h,o[2]+k*h);
+  const cell=new Int32Array(nx*ny*nz).fill(-1);
+  const corners=[0,1,2,3,4,5,6,7].map(n=>[n&1,(n>>1)&1,(n>>2)&1]);
+  const edges=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+  for(let k=0;k<nz-1;k++)for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){
+    const v=corners.map(c=>F[id(i+c[0],j+c[1],k+c[2])]);
+    const neg=v.filter(x=>x<0).length; if(!neg||neg===8) continue;
+    let s=[0,0,0],n=0;
+    for(const [a,b] of edges) if((v[a]<0)!==(v[b]<0)){s=gAdd(s,gLerp(corners[a],corners[b],v[a]/(v[a]-v[b])));n++;}
+    const p=gAdd(o,gMul([i+s[0]/n,j+s[1]/n,k+s[2]/n],h)), nr=grad(p);
+    // color: negro violáceo, placas moradas en el vientre
+    let c=[.075,.055,.11];
+    const belly=gSmooth(.35,.75,nr[2])*(1-gSmooth(.3,.5,Math.abs(p[0])))*gSmooth(.8,1.1,p[1])*(1-gSmooth(3.1,3.35,p[1]));
+    const plate=.65+.35*gSmooth(0,.35,Math.abs(Math.sin(p[1]*17)));
+    c=gLerp(c,gMul([.3,.08,.45],plate),belly);
+    cell[id(i,j,k)]=vert(p,nr,c,bodyW(p));
+  }
+  const step=[1,nx,nx*ny];
+  for(let k=1;k<nz-1;k++)for(let j=1;j<ny-1;j++)for(let i=1;i<nx-1;i++){
+    const a=id(i,j,k);
+    for(let d=0;d<3;d++){
+      if((F[a]<0)===(F[a+step[d]]<0)) continue;
+      const u=step[(d+1)%3], w=step[(d+2)%3];
+      const q=[cell[a-u-w],cell[a-w],cell[a],cell[a-u]];
+      GI.push(q[0],q[1],q[2], q[0],q[2],q[3]);
+    }
+  }
+}
+
+/* ───────── Detalles ───────── */
+let crystalPos=[1.5,3.72,1.02];
+function meshDetails(){
+  const horn=t=>gLerp([.12,.06,.16],[.62,.35,.85],t*t).concat(t*t*.25);
+  const bone=[.82,.76,.9,.12];
+  const spike=(base,dir,l,r,w,bend=[0,0,0])=>{
+    const d=gNorm(dir);
+    tube([gSub(base,gMul(d,.05)),gAdd(base,gAdd(gMul(d,l*.55),gMul(bend,.35))),gAdd(base,gAdd(gMul(d,l),bend))],t=>r*(1-t)+.002,horn,w,10,8);
+  };
+  for(const s of [-1,1]){
+    tube([[s*.2,3.9,.85],[s*.42,4.2,.55],[s*.55,4.38,.1],[s*.68,4.75,-.15]],t=>.14*(1-t)*(1+.07*Math.sin(t*55))+.003,horn,HEAD,40,12);
+    spike([s*.3,3.75,.7],[s*.8,.25,-.6],.55,.08,HEAD,[0,.18,0]);
+    spike([s*.3,3.52,.72],[s*.9,-.15,-.5],.36,.06,HEAD);
+    // ojos brillantes con pupila vertical
+    const dir=gNorm([s*.62,.27,.73]), e=onSurface([0,3.62,1.08],dir);
+    const side=gNorm(gCross(dir,[0,1,0])), up=gCross(side,dir);
+    const ell=(c,a,b,cc,col)=>surface((u,v)=>{const th=u*6.2832,ph=(v-.5)*3.1416;
+      return gAdd(c,gAdd(gMul(side,a*Math.cos(ph)*Math.cos(th)),gAdd(gMul(up,b*Math.sin(ph)),gMul(dir,cc*Math.cos(ph)*Math.sin(th)))));},16,10,col,HEAD);
+    ell(e,.105,.058,.05,[1,.25,.95,1]);
+    ell(gAdd(e,gMul(dir,.045)),.016,.05,.015,[.04,0,.06,0]);
+    // dientes
+    for(let i=0;i<5;i++){
+      const z=1.2+i*.12;
+      spike([s*(.17-i*.02),3.43-i*.006,z],[s*.1,-1,.1],i===3?.2:.1,.035-i*.002,HEAD);
+      const q=[s*(.14-i*.018),3.45-i*.028,z-.03];
+      tube([q,gAdd(q,[0,i===3?.14:.08,0])],t=>.026*(1-t)+.002,bone,JAW,4,6);
+    }
+    // garras
+    for(const t of [-1,0,1]){
+      spike([s*.87+t*.2,.09,.92],[t*.2,-.1,1],.25,.055,NOW,[0,-.08,0]);
+    }
+  }
+  for(const t of [-1,0,1]) spike([-1.35+t*.23,2.54,1.19],[t*.2,1,.1],.2,.035,NOW,[0,0,.1]);
+  // mandíbula inferior y lengua
+  tube([[0,3.47,.82],[0,3.4,1.15],[0,3.34,1.66]],t=>.23-.14*t*t-(t>.96?.04:0),[.09,.06,.13,0],JAW,20,14,.5);
+  tube([[0,3.46,1],[0,3.48,1.35],[0,3.42,1.68]],t=>.085*(1-t)+.008,[.75,.08,.55,.45],JAW,14,8,.35);
+  tube([[0,3.3,1.55],[0,3.14,1.52],[0,2.98,1.35]],t=>.06*(1-t)+.002,horn,JAW,10,8);
+  // cresta dorsal
+  for(const [y,z,l] of [[3.95,.7,.38],[3.6,.55,.34],[3.25,.35,.34],[2.9,.2,.36],[2.55,.05,.42],[2.15,0,.45],[1.75,-.1,.4],[1.35,-.2,.34]]){
+    const b=onSurface([0,y,z],[0,.35,-1]);
+    spike(b,[0,.55,-1],l,l*.22,bodyW(b),[0,.12,0]);
+  }
+  // espinas de la cola y aguijón
+  for(let i=1;i<15;i++){
+    const t=i/16, p=catmull(TAIL,t), r=TAILR[Math.min(4,Math.floor(t*5))];
+    const b=onSurface(p,[0,1,0]), w=[0,t,0,0];
+    spike(b,[0,1,-.2],.18+r*.45,.04+r*.14,w);
+  }
+  const end=TAIL[5];
+  for(const d of [[0,1,0],[.6,.7,.4],[-.6,.7,.2],[.2,.7,-.8]]) spike(end,d,.5,.085,[0,1,0,0]);
+
+  // Alas
+  const bez=(a,b,c,t)=>gLerp(gLerp(a,b,t),gLerp(b,c,t),t);
+  for(const s of [-1,1]){
+    const m=p=>[p[0]*s,p[1],p[2]];
+    const R=[.3,2.45,-.45],E=[1.45,3.65,-.95],W=[2.15,4.25,-1];
+    const tips=[[4,4.9,-1.05],[4.15,3.45,-1.2],[3.35,2.15,-1.15],[2,1.45,-.95]];
+    const mids=[[3.2,4.95,-1.05],[3.3,4.15,-1.15],[2.9,3.3,-1.15],[2.3,2.8,-1]];
+    const ww=p=>[0,0,s,0];
+    const col=(u,v)=>{const vein=Math.pow(Math.abs(Math.sin(u*9.42+v*3)),12)*.12;
+      return [.13+v*.2+vein,.025+vein*.3,.22+v*.25+vein,v*v*.12];};
+    const membrane=(e1,e2)=>surface((u,v)=>{
+      let p=gLerp(e1(v),e2(v),u);
+      const sc=Math.sin(Math.PI*u)*v*v*v;
+      p=gLerp(p,W,sc*.24); p[2]-=Math.sin(Math.PI*u)*v*.22;
+      return m(p);
+    },14,20,col,ww);
+    for(let i=0;i<3;i++) membrane(v=>bez(W,mids[i],tips[i],v),v=>bez(W,mids[i+1],tips[i+1],v));
+    membrane(v=>bez(W,mids[3],tips[3],v),v=>v<.5?gLerp(W,E,v*2):gLerp(E,R,v*2-1));
+    const dark=[.11,.06,.17,0];
+    tube([R,E,W].map(m),t=>.19-.09*t,dark,ww,24,10);
+    for(let i=0;i<4;i++) tube([W,bez(W,mids[i],tips[i],.5),tips[i]].map(m),t=>.085*(1-t)+.012,dark,ww,20,8);
+    tube([W,[2.25,4.65,-.9],[2.05,4.95,-.7]].map(m),t=>.09*(1-t)+.002,horn,ww,12,8);
+  }
+
+  // Báculo
+  const wood=[.18,.09,.08,0];
+  for(let k=0;k<2;k++){
+    const pts=[];
+    for(let i=0;i<=16;i++){const y=.05+i*.21,a=i*.9+k*Math.PI;pts.push([1.5+Math.cos(a)*.04,y,1.02+Math.sin(a)*.04]);}
+    tube(pts,t=>.052+.015*t,wood,NOW,90,8);
+  }
+  for(let k=0;k<4;k++){
+    const a=k*1.5708+.6,c=Math.cos(a),s=Math.sin(a);
+    tube([[1.5,3.3,1.02],[1.5+c*.32,3.52,1.02+s*.32],[1.5+c*.26,3.95,1.02+s*.26],[1.5+c*.05,4.12,1.02+s*.05]],t=>.055*(1-t)+.006,horn,NOW,20,8);
+  }
+  // cristal facetado (flota dentro de las garras)
+  const C=crystalPos, P=[[0,.3,0],[.17,0,0],[0,0,.17],[-.17,0,0],[0,0,-.17],[0,-.26,0]].map(q=>gAdd(C,q));
+  [[0,1,2],[0,2,3],[0,3,4],[0,4,1],[5,2,1],[5,3,2],[5,4,3],[5,1,4]].forEach((f,i)=>{
+    const [a,b,c]=f.map(n=>P[n]), n=gNorm(gCross(gSub(b,a),gSub(c,a)));
+    const col=i%2?[.75,.3,1,1]:[.45,.12,.85,1];
+    GI.push(vert(a,n,col,NOW),vert(b,n,col,NOW),vert(c,n,col,NOW));
+  });
+
+}
+  let built=false;
+  function build(){
+    if(!built){meshBody();meshDetails();built=true;}
+    const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+    const vb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(GV),gl.STATIC_DRAW);
+    const ib=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(GI),gl.STATIC_DRAW);
+    [[3,0],[3,12],[4,24],[4,40]].forEach((a,k)=>{gl.enableVertexAttribArray(k);gl.vertexAttribPointer(k,a[0],gl.FLOAT,false,56,a[1]);});
+    gl.bindVertexArray(null);
+    return {vao,vb,ib,count:GI.length};
+  }
+  return {build};
+})();
+let noctMesh=null;
+function getNocthar(){if(!noctMesh)noctMesh=NOCTHAR.build();return noctMesh;}
+const xfPt=(m,p)=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]];
+const sstep=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+function dragonAnim(o){
+  const t=o.t,roar=o.roar||0,fire=o.fire||0;
+  return {t,roar,pitch:-.32*roar*(1-fire)+.1*fire+Math.sin(t*1.1)*.035,yaw:Math.sin(t*.6)*.16*(1-fire*.7)+Math.sin(t*40)*.025*roar,jaw:.2+Math.sin(t*1.8)*.03+roar*.45+fire*.35*(1-roar*.5),fire:o.fireCol||[0.7,0.15,1],glow:fire*1.5,flash:o.flash||0};
+}
+const NOCT_S=1.6,NOCT_OY=-1.2;
+
+
 /* ================= FRAMEBUFFERS ================= */
 const isCoarse=matchMedia('(pointer:coarse)').matches;
 const SH=isCoarse?1536:2048;
@@ -2811,7 +3164,7 @@ const DCOL=[[0.7,0.15,1],[0.15,1,0.3],[0.1,0.45,1],[1,0.12,0.08]];
 function flame(x,y,d,vx,vy,vd,life,size,tint){if(parts.length<880)parts.push({tint:tint||DCOL[Math.random()*4|0],x,y,d,vx,vy,vd,life,max:life,size,base:size,col:[1,1,0.7],type:3,grav:-1.6,drag:0,rot:0,vr:0,flame:1});}
 function fireBreath(b,dt){
   if(!(b.fireT>0))return;b.fireT-=dt;
-  const y=b.y+1.3,d=G.dist+b.rel-2.6;
+  const dr=b.id===6,y=b.y+(dr?4.2:1.3),d=G.dist+b.rel-(dr?2.7:2.6);
   for(const l of b.fireL)for(let i=0;i<10;i++){const T=0.6,reach=rr(0.1,1),core=i<2;
     flame(b.x+rr(-0.08,0.08),y+rr(-0.08,0.08),d,(LX[l]-b.x)/T*reach+rr(-0.15,0.15),(0.8-y)/T*reach+rr(-0.15,0.3),G.speed-(b.rel-6)/T*reach,T,core?rr(0.25,0.4):rr(0.55,0.85),core?[1,0.95,0.75]:b.tint||DCOL[0]);}
 }
@@ -3876,7 +4229,7 @@ function wingMesh(main,tip,span){
 function getBossMeshes(id){
   if(bossCache[id])return bossCache[id];
   if(id===0)return bossCache[0]={body:M.gull,wing:M.gullWing,proj:M.bomb,wx:0.4,wy:0.12};
-  let body,wing,proj=M.bomb,wx=0.4,wy=0.12;
+  let body,wing,proj=M.bomb,wx=0.4,wy=0.12,noct=false;
   if(id===1){ // Paloma Mafiosa
     const gr=[0.52,0.55,0.62],ir=[0.22,0.58,0.48],dk=[0.14,0.14,0.18];
     body=mk(b=>{
@@ -3985,7 +4338,11 @@ function getBossMeshes(id){
     wing=mk(b=>{b.spline([[0,0,0,0.1,0.14],[0.6,0.12,0.04,0.08,0.12],[1.25,0.1,-0.04,0.04,0.07],[1.65,0.05,-0.15,0.01,0.02]],14,10,go,12,0.45);});
     wx=0.45;wy=0.22;
     proj=mk(b=>{b.rbox(0,0.52,0,0.72,0.72,0.72,0.07,[0.9,0.1,0.14],14,0.15);b.box(0,0.52,0,0.15,0.76,0.76,go,12,0.5).box(0,0.52,0,0.76,0.76,0.15,go,12,0.5);b.ball(0,0.94,0,0.16,0.12,0.16,go,12,0.8,8,6);});
-  }else if(id===6){ // Dragón Mago (Jefe de Jefes)
+  }else if(id===6){ // Dragón Mago (Jefe de Jefes) → Nocthar, el Dragón Hechicero
+    const fi=[1,0.48,0.08],go=[1,0.78,0.18],cy=[0.2,0.96,1];
+    proj=mk(b=>{b.ball(0,0.52,0,0.5,0.5,0.5,fi,12,0.95,20,14);b.torus(0,0.52,0,0.7,0.08,go,12,1,24,6);b.torus(0,0.52,0,0.58,0.06,[0.65,0.18,1],12,0.9,20,6);b.ball(0,1.05,0,0.14,0.14,0.14,cy,12,1);});
+    if(NOCT_OK){noct=true;}
+    else{ // respaldo: viejo dragón procedural si los shaders de Nocthar no compilan
     const dr=[0.24,0.08,0.42],cr=[0.84,0.12,0.16],go=[1,0.78,0.18],dk=[0.09,0.05,0.16],fi=[1,0.48,0.08],cy=[0.2,0.96,1];
     body=mk(b=>{
       // Cuerpo musculoso + cola larga de dragón
@@ -4023,6 +4380,7 @@ function getBossMeshes(id){
     wing=wingMesh(dr,cr,1.55);
     wx=0.65;wy=0.25;
     proj=mk(b=>{b.ball(0,0.52,0,0.5,0.5,0.5,fi,12,0.95,20,14);b.torus(0,0.52,0,0.7,0.08,go,12,1,24,6);b.torus(0,0.52,0,0.58,0.06,[0.65,0.18,1],12,0.9,20,6);b.ball(0,1.05,0,0.14,0.14,0.14,cy,12,1);});
+    }
   }else if(id===8){ // Albatros Pirata
     body=M.gull;wing=wingMesh([0.96,0.96,0.98],[0.08,0.28,0.52],1.25);
     proj=mk(b=>{b.ball(0,0.52,0,0.48,0.48,0.48,[0.14,0.18,0.22],9,0,18,12);for(let i=0;i<6;i++){const a=i/6*TAU;b.tube([0,0.52,0],[Math.cos(a)*0.68,0.52,Math.sin(a)*0.68],0.055,[0.88,0.16,0.12],14,0,6);}b.ball(0,1.02,0,0.1,0.1,0.1,[1,0.2,0.1],12,1);});
@@ -4039,7 +4397,7 @@ function getBossMeshes(id){
     wing=wingMesh(gd,rd,1.05);
     proj=mk(b=>{b.ball(0,0.52,0,0.4,0.54,0.4,[0.98,0.94,0.86],14,0,18,14);b.torus(0,0.52,0,0.43,0.05,[0.92,0.14,0.1],12,0.8,20,6);});
   }else{body=M.gull;wing=M.gullWing;}
-  return bossCache[id]={body,wing,proj,wx,wy};
+  return bossCache[id]={body,wing,proj,wx,wy,noct};
 }
 function bossBar(){
   const perBar=boss.max/boss.bars;
@@ -4070,7 +4428,7 @@ function hitBoss(){
   const dmg=weak?Math.max(3,Math.round(atk*Math.max(0.42,atk/rec))):atk;
   boss.hp=Math.max(0,boss.hp-dmg);boss.hurt=0.6;G.bonus+=Math.round((150+boss.id*25)*(dmg/12));bossBar();
   if(cid==='lion'||cid==='tiger')Snd.charSelect(cid);Snd.bossCry(boss.id);Snd.thud();vib(40);
-  for(let i=0;i<22;i++)emit(boss.x+rr(-0.5,0.5),boss.y+rr(-0.4,0.6),G.dist+boss.rel,rr(-5,5),rr(-1,5),G.speed+rr(-3,3),rr(0.6,1.4),rr(0.25,0.5),cfg.feath,1,6,1);
+  for(let i=0;i<22;i++)emit(boss.x+rr(-0.5,0.5),boss.y+(boss.id===6?2.2:0)+rr(-0.4,0.6),G.dist+boss.rel,rr(-5,5),rr(-1,5),G.speed+rr(-3,3),rr(0.6,1.4),rr(0.25,0.5),cfg.feath,1,6,1);
   if(boss.hp>0){
     const msg=cid==='lion'?'👑 ¡PODER SUPREMO DEL LEÓN -'+dmg+' HP!':cid==='tiger'?'🐅 ¡ZARPAZO DEL TIGRE -'+dmg+' HP!':weak?'⚠ Golpe débil (-'+dmg+' HP) · Jefe superior':'⚔️ ¡Impacto -'+dmg+' HP!';
     toast(msg);return;
@@ -4094,7 +4452,11 @@ function updateBoss(dt){
   const weave=atk==='fury'?LX[P.lane]*0.85+Math.sin(b.t*4.2)*0.9:Math.sin(b.t*cfg.sp*(1+rage*0.25))*2.7+(b.id>=5?Math.sin(b.t*3.1)*0.65:0);
   if(atk!=='teleport'&&atk!=='dragon')b.x+=(clamp(weave,-3.2,3.2)-b.x)*Math.min(1,dt*(atk==='dash'?6:3.6));
   b.y+=(tgtY-b.y)*Math.min(1,dt*2.4);
-  if(atk==='dragon'){b.y+=(2.4+Math.sin(b.t*2)*0.3-b.y)*Math.min(1,dt*5);b.rel+=(24-b.rel)*Math.min(1,dt*3);fireBreath(b,dt);}
+  if(atk==='dragon'){b.y+=(2.4+Math.sin(b.t*2)*0.3-b.y)*Math.min(1,dt*5);b.rel+=(24-b.rel)*Math.min(1,dt*3);fireBreath(b,dt);
+    b.fireK=(b.fireK||0)+(((b.fireT||0)>0?1:0)-(b.fireK||0))*Math.min(1,dt*8);
+    if(NOCT_OK&&Math.random()<dt*7){const a=Math.random()*6.283,r=Math.random()*0.45;
+      emit(b.x+2.4+Math.cos(a)*r,b.y+4.75+Math.sin(a)*r,G.dist+b.rel-1.6+Math.sin(a)*r,-Math.sin(a)*0.6,0.3+Math.random()*0.5,G.speed,0.5+Math.random()*0.5,0.1+Math.random()*0.09,Math.random()<0.7?[0.7,0.15,1]:[0.15,1,0.3],0,0,0);}
+  }
   // Sin lluvia excesiva de partículas en fase final de jefe: foco limpio en obstáculos + tiros del villano
   if(G.state!=='play'||G.count>0.4)return;
   if(atk==='dragon'&&b.roar>0){
@@ -4103,7 +4465,7 @@ function updateBoss(dt){
     if(b.roar<=0){
       b.fireL=[P.lane];b.fireT=1.1;b.tint=DCOL[b.atkN%4];
       Snd.noise(1.3,0.3,900,0,null,'lowpass');
-      for(const l of b.fireL)drops.push({lane:l,d:G.dist+Math.max(26,G.speed*1.5),tint:b.tint,d0:G.dist+b.rel,x0:b.x,y0:b.y+1.3,t:0,dur:0.8,mesh:M.dragonFire,obsType:'dragonFire',rollK:0});
+      for(const l of b.fireL)drops.push({lane:l,d:G.dist+Math.max(26,G.speed*1.5),tint:b.tint,d0:G.dist+b.rel,x0:b.x,y0:b.y+4.2,t:0,dur:0.8,mesh:M.dragonFire,obsType:'dragonFire',rollK:0});
     }
   }
   if(atk==='dragon'){b.nextFw=(b.nextFw===undefined?1.5:b.nextFw)-dt;
@@ -4117,7 +4479,7 @@ function updateBoss(dt){
   b.nextDrop-=dt;b.nextAmmo-=dt;b.nextCry-=dt;if(b.nextCry<=0){Snd.bossIdle(b.id);b.nextCry=rr(2.3,3.4);}
   if(b.nextDrop<=0){
     b.atkN++;const dur=Math.max(0.74,cfg.dur-rage*0.14),baseD=G.dist+Math.max(24,G.speed*(dur+0.78));
-    const drop=(lane,offD,dDur,extra)=>drops.push(Object.assign({lane,d:baseD+(offD||0),d0:G.dist+b.rel,x0:b.x,y0:b.y,t:0,dur:dDur||dur,mesh:b.bm.proj},extra||{}));
+    const drop=(lane,offD,dDur,extra)=>drops.push(Object.assign({lane,d:baseD+(offD||0),d0:G.dist+b.rel,x0:b.x,y0:b.y+(b.id===6?4.2:0),t:0,dur:dDur||dur,mesh:b.bm.proj},extra||{}));
     if(atk==='pincer'){
       const pair=b.atkN%2?[0,2]:[1,P.lane===1?(Math.random()<0.5?0:2):P.lane];
       for(const l of pair)drop(l,0,dur);
@@ -4291,11 +4653,17 @@ function drawExtras(){
   }
   if(boss){
     const bm=boss.bm,f=Math.sin(G.time*(boss.dead?22:boss.id===4?12:7))*(boss.id===4?0.35:0.55)+0.08,sh=boss.hurt>0?Math.sin(G.time*60)*0.14:0,fl=boss.hurt>0?Math.min(1,boss.hurt*1.6):0;
-    let base=mul(Tr(boss.x+sh,boss.y,-boss.rel),mul(Rz(boss.dead?boss.dead*7:-Math.cos(boss.t*boss.cfg.sp)*0.18),Sc(1.3)));
-    if(boss.id===6){const k=boss.roar>0?Math.min(1,(1.3-boss.roar)*4,boss.roar*4):0;base=mul(base,mul(Rx(-0.35*k),Sc(2.3+0.25*k,2.3+0.25*k,2.3+0.25*k)));}
-    add(bm.body,base,false,0,fl);
-    add(bm.wing,mul(base,mul(Tr(bm.wx,bm.wy,0),Rz(f))),false,0,fl);
-    add(bm.wing,mul(base,mul(Tr(-bm.wx,bm.wy,0),mul(Sc(-1,1,1),Rz(f)))),false,0,fl);
+    if(bm.noct){
+      const rp=boss.roar>0?1-boss.roar/1.3:1,roarK=boss.roar>0?sstep(0,.22,rp)*(1-sstep(.75,1,rp)):0;
+      const base=mul(Tr(boss.x+sh,boss.y+NOCT_OY,-boss.rel),mul(Rz(boss.dead?boss.dead*7:-Math.cos(boss.t*boss.cfg.sp)*0.18),mul(Rx(-0.35*roarK),Sc(NOCT_S*(1+0.11*roarK)))));
+      addDragon(base,dragonAnim({t:G.time,roar:roarK,fire:boss.fireK||0,fireCol:boss.tint||[0.7,0.15,1],flash:fl}),false,0,fl);
+    }else{
+      let base=mul(Tr(boss.x+sh,boss.y,-boss.rel),mul(Rz(boss.dead?boss.dead*7:-Math.cos(boss.t*boss.cfg.sp)*0.18),Sc(1.3)));
+      if(boss.id===6){const k=boss.roar>0?Math.min(1,(1.3-boss.roar)*4,boss.roar*4):0;base=mul(base,mul(Rx(-0.35*k),Sc(2.3+0.25*k,2.3+0.25*k,2.3+0.25*k)));}
+      add(bm.body,base,false,0,fl);
+      add(bm.wing,mul(base,mul(Tr(bm.wx,bm.wy,0),Rz(f))),false,0,fl);
+      add(bm.wing,mul(base,mul(Tr(-bm.wx,bm.wy,0),mul(Sc(-1,1,1),Rz(f)))),false,0,fl);
+    }
   }
   if(G.duel&&G.duel.active&&duelRival)drawDuelRival();
 }
@@ -4458,6 +4826,11 @@ function drawDuelRival(){
   const sh=r.hurt>0?Math.sin(G.time*62)*0.16:0,fl=r.hurt>0?Math.min(1,r.hurt*1.8):0;
   if(r.isBoss&&r.bm){
     const bm=r.bm,f=Math.sin(G.time*11)*0.5+0.1;
+    if(bm.noct){
+      const base=mul(Tr(r.x+sh,1.1+Math.sin(G.time*4)*0.22,z),mul(Ry(Math.PI),mul(Rz((LX[r.lane]-r.x)*0.12),Sc(0.62))));
+      addDragon(base,dragonAnim({t:G.time,roar:0,fire:0,flash:fl}),false,0,fl);
+      return;
+    }
     let base=mul(Tr(r.x+sh,2.6+Math.sin(G.time*4)*0.25,z),mul(Ry(Math.PI),mul(Rz((LX[r.lane]-r.x)*0.12),Sc(1.18))));
     add(bm.body,base,false,0,fl);
     add(bm.wing,mul(base,mul(Tr(bm.wx,bm.wy,0),Rz(f))),false,0,fl);
@@ -4498,6 +4871,7 @@ function revive(){
 /* ================= DIBUJO ================= */
 let drawList=[];
 const add=(mesh,model,noShadow,plume,flash)=>drawList.push({mesh,model,noShadow,plume,flash:flash||0});
+const addDragon=(model,anim,noShadow,plume,flash)=>drawList.push({mesh:getNocthar(),model,dragon:anim,noShadow,plume:plume||0,flash:flash||0});
 function ik(hip,foot){
   const dy=foot[1]-hip[1],dz=foot[2]-hip[2];let d=Math.hypot(dy,dz);d=clamp(d,0.1,L1+L2-0.005);
   const a=Math.atan2(dy,dz),b=Math.acos(clamp((L1*L1+d*d-L2*L2)/(2*L1*d),-1,1));
@@ -4532,6 +4906,11 @@ function drawRider(){
   const put=(m,local,ns)=>add(m,local?mul(root,local):root,ns,1);
   if(G.duel&&G.duel.active&&G.duel.pType==='boss'){
     const bm=getBossMeshes(G.duel.pIdx),f=Math.sin(t*12)*0.55+0.1;
+    if(bm.noct){
+      const bRoot=mul(Tr(P.x,P.y+0.45+Math.sin(t*4.5)*0.16-dk*0.4,0),mul(Ry(Math.PI+yaw),mul(Rz(roll),Sc(0.58))));
+      addDragon(bRoot,dragonAnim({t,roar:0,fire:0,flash:0}),false,0,0);
+      return;
+    }
     const bRoot=mul(Tr(P.x,P.y+1.85+Math.sin(t*4.5)*0.22-dk*0.65,0),mul(Ry(Math.PI+yaw),mul(Rz(roll),Sc(1.12))));
     add(bm.body,bRoot,false,1);
     add(bm.wing,mul(bRoot,mul(Tr(bm.wx,bm.wy,0),Rz(f))),false,1);
@@ -4790,9 +5169,18 @@ function render(dt){
   // sombras
   gl.bindFramebuffer(gl.FRAMEBUFFER,shFB);gl.viewport(0,0,SH,SH);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);gl.disable(gl.BLEND);
   gl.useProgram(P_DEPTH.p);gl.uniformMatrix4fv(P_DEPTH.u.uLightVP,false,lvp);
+  let shProg=P_DEPTH;
   for(const d of drawList){
     if(d.noShadow)continue;const z=d.model[14],x=d.model[12];if(z<-48||z>14||Math.abs(x)>22)continue;
-    gl.uniformMatrix4fv(P_DEPTH.u.uModel,false,d.model);gl.bindVertexArray(d.mesh.vao);gl.drawElements(gl.TRIANGLES,d.mesh.count,gl.UNSIGNED_INT,0);
+    if(d.dragon){
+      if(shProg!==P_DRAGON_DEPTH){shProg=P_DRAGON_DEPTH;gl.useProgram(P_DRAGON_DEPTH.p);gl.uniformMatrix4fv(P_DRAGON_DEPTH.u.uLightVP,false,lvp);}
+      const du=P_DRAGON_DEPTH.u,a=d.dragon;
+      gl.uniformMatrix4fv(du.uM,false,d.model);gl.uniform1f(du.uT,a.t);gl.uniform1f(du.uPitch,a.pitch);gl.uniform1f(du.uYaw,a.yaw);gl.uniform1f(du.uJaw,a.jaw);gl.uniform1f(du.uRoar,a.roar);
+    }else{
+      if(shProg!==P_DEPTH){shProg=P_DEPTH;gl.useProgram(P_DEPTH.p);gl.uniformMatrix4fv(P_DEPTH.u.uLightVP,false,lvp);}
+      gl.uniformMatrix4fv(P_DEPTH.u.uModel,false,d.model);
+    }
+    gl.bindVertexArray(d.mesh.vao);gl.drawElements(gl.TRIANGLES,d.mesh.count,gl.UNSIGNED_INT,0);
   }
   // escena
   gl.bindFramebuffer(gl.FRAMEBUFFER,fbo.ms);gl.viewport(0,0,W,HH);gl.clear(gl.DEPTH_BUFFER_BIT|gl.COLOR_BUFFER_BIT);
@@ -4827,9 +5215,21 @@ function render(dt){
   gl.uniform3f(u.uBlob,P.x,P.ground?P.y:-9,0);
   const tint=(G.state!=='menu'&&getChar().id==='pelican')?PLUMES[save.plume].t:[1,1,1];let plumed=-1,blinked=0;
   for(const d of drawList){
+    if(d.dragon)continue;
     const w=d.plume?1:0;if(w!==plumed){plumed=w;gl.uniform3fv(u.uPlume,w?tint:[1,1,1]);}
     const fl=d.flash||0;if(fl!==blinked){blinked=fl;gl.uniform1f(u.uBlink,fl);}
     gl.uniformMatrix4fv(u.uModel,false,d.model);gl.bindVertexArray(d.mesh.vao);gl.drawElements(gl.TRIANGLES,d.mesh.count,gl.UNSIGNED_INT,0);
+  }
+  // Nocthar: malla SDF con shaders propios (respiración, mandíbula, cuello, alas y cola)
+  for(const d of drawList){
+    if(!d.dragon)continue;
+    gl.useProgram(P_DRAGON.p);const du=P_DRAGON.u,a=d.dragon;
+    gl.uniformMatrix4fv(du.uVP,false,vp);gl.uniformMatrix4fv(du.uM,false,d.model);
+    gl.uniform3fv(du.uEye,eye);gl.uniform1f(du.uT,a.t);gl.uniform1f(du.uPitch,a.pitch);gl.uniform1f(du.uYaw,a.yaw);gl.uniform1f(du.uJaw,a.jaw);gl.uniform1f(du.uRoar,a.roar);
+    gl.uniform3fv(du.uFire,a.fire);gl.uniform1f(du.uGlow,a.glow);gl.uniform1f(du.uFlash,a.flash);
+    gl.uniform3fv(du.uCrystal,xfPt(d.model,[1.5,3.72,1.02]));gl.uniform3fv(du.uMouth,xfPt(d.model,[0,3.4,1.72]));
+    gl.uniform1f(du.uFogDen,_fogD);gl.uniform3fv(du.uFogCol,_fogC);gl.uniform1f(du.uExpo,0.55);
+    gl.bindVertexArray(d.mesh.vao);gl.drawElements(gl.TRIANGLES,d.mesh.count,gl.UNSIGNED_INT,0);
   }
   // transparencias
   gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);gl.depthMask(false);
@@ -4898,6 +5298,9 @@ function loop(now){
   requestAnimationFrame(loop);
 }
 toMenu();
+/* precalentar la malla de Nocthar en tiempo libre para que el jefe final no dé tirón */
+const warmNoct=()=>{try{if(NOCT_OK)getNocthar();}catch(e){}};
+if('requestIdleCallback' in window)requestIdleCallback(warmNoct,{timeout:4000});else setTimeout(warmNoct,2500);
 requestAnimationFrame(loop);
 </script>
 </body>
