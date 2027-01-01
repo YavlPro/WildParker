@@ -818,8 +818,9 @@ try{P_AURUM=program(AURUM_VS,AURUM_FS);AURUM_OK=true;}catch(e){console.warn('Sha
 /* ================= AURUM V4 · SUPERBIKE 3D (Súper Moto) =================
    El modelo "AURUM V4 · Superbike 3D" se hornea al formato de malla del juego
    (posición, normal, color, emisivo, metal, rugosidad, barniz y tipo de material)
-   para la Súper Moto (vehículo 9). Las ruedas salen como mallas aparte, centradas
-   en su eje, para que giren con P.wheel. El acabado PBR se dibuja con P_AURUM. */
+   para la Súper Moto (vehículo 9). Las ruedas salen como mallas aparte, construidas
+   en torno a su propio eje (como en el modelo original) y colocadas con Tr(rw)/Tr(fw)
+   para que giren con P.wheel. El acabado PBR se dibuja con P_AURUM. */
 const AURUM=(()=>{
   const COARSE=!!(window.matchMedia&&matchMedia('(pointer:coarse)').matches);
   const DET=COARSE?0.6:1;
@@ -1122,7 +1123,6 @@ function buildBike(){
     amber:{c:[1.0,.60,.10],m:0,r:.15,e:.6},
     flame:{c:[1.0,.50,.15],m:0,r:.6,e:.5}
   };
-  const AUR_AX={wheelF:[0,0.64*S,-1.40*S],wheelR:[0,0.64*S,1.35*S]}; // ejes en coords del juego
   let raw=null;
   function buildRaw(){
     if(raw)return raw;
@@ -1133,7 +1133,7 @@ function buildBike(){
     return raw;
   }
   function meshFor(group,paint){
-    const list=buildRaw()[group]||[],ax=AUR_AX[group]||[0,0,0];
+    const list=buildRaw()[group]||[];
     let nv=0,ni=0;for(const b of list){nv+=b.p.length/3;ni+=b.i.length;}
     const v=new Float32Array(nv*14),idx=new Uint32Array(ni);
     let vo=0,io=0;
@@ -1141,7 +1141,7 @@ function buildBike(){
       const mt=AUR_MAT[b.mat]||AUR_MAT.black,col=mt.c||paint,base=vo/14;
       for(let k=0;k<b.p.length;k+=3){
         const x=b.p[k],y=b.p[k+1],z=b.p[k+2];
-        v[vo++]=z*S-ax[0];v[vo++]=y*S-ax[1];v[vo++]=-x*S-ax[2];   // AURUM +x (frente) -> juego -z
+        v[vo++]=z*S;v[vo++]=y*S;v[vo++]=-x*S;   // AURUM +x (frente) -> juego -z; las ruedas quedan centradas en su eje
         v[vo++]=b.n[k+2];v[vo++]=b.n[k+1];v[vo++]=-b.n[k];
         v[vo++]=col[0];v[vo++]=col[1];v[vo++]=col[2];
         v[vo++]=mt.e||0;v[vo++]=mt.m;v[vo++]=mt.r;v[vo++]=mt.coat||0;v[vo++]=mt.k||0;
